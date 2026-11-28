@@ -27,7 +27,7 @@
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <meta name="apple-mobile-web-app-title" content="Sidelines" />
-<link rel="stylesheet" href="styles.css?v=10" />
+<link rel="stylesheet" href="styles.css?v=11" />
 <!-- Vercel Web Analytics (visitors + page views). Static-site method: just load Vercel's script.
      Only on the live website — skipped inside the native app, where /_vercel/ doesn't exist. -->
 <script>
@@ -183,6 +183,7 @@ const PROMPTS = [
   'Name one thing you’re looking forward to, however small.',
   'What did patience look like for you today?',
 ];
+const BURN_LINES = ['Gone. You don’t have to carry that one.', 'Ash now. Breathe out.', 'Let it go up in smoke.', 'That page is gone. Tomorrow is a fresh one.'];
 const SAVE_LINES = ['Logged. One step closer.', 'Saved. See you tomorrow.', 'Kept safe. Proud of you for showing up.', "That's today, honored."];
 
 // Per-exercise feedback (flows to the therapist). No emoji — on-brand icons + color.
@@ -1033,6 +1034,7 @@ function StoreProvider({ children }) {
     ptSetMilestones(patientUid, list) { ptPatch(patientUid, (p) => ({ ...p, milestones: list })); },
 
     saveEntry(iso, data) { patch((a) => ({ ...a, journal: { ...a.journal, [iso]: { ...data, updatedAt: Date.now() } } })); },
+    deleteEntry(iso) { patch((a) => { const journal = { ...a.journal }; delete journal[iso]; return { ...a, journal }; }); },
     setSetDone(iso, exId, n) { patch((a) => ({ ...a, progress: { ...a.progress, [iso]: { ...(a.progress[iso] || {}), [exId]: n } } })); },
     // How many times today this exercise has been done (for exercises the PT marks "Nx a day").
     setRounds(iso, exId, n) { patch((a) => ({ ...a, dayRounds: { ...(a.dayRounds || {}), [iso]: { ...((a.dayRounds || {})[iso] || {}), [exId]: Math.max(0, n) } } })); },
@@ -2799,6 +2801,76 @@ function Exercises() {
 }
 
 /* ---------- JOURNAL ---------- */
+// "Burn this page": hold the flame in the corner of the page and the words curl into ash.
+// It's a ritual for bad days. The text is wiped for good, nothing is kept.
+const BURN_HOLD_MS = 1100;
+function BurnablePage({ text, onBurned, children }) {
+  const wrapRef = useRef(null);
+  const holdRef = useRef(null);
+  const [holding, setHolding] = useState(false);
+  const [burning, setBurning] = useState(null); // { words, height, scroll }
+  const [hint, setHint] = useState(false);
+  const has = !!(text && text.trim());
+
+  const reduced = () => { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; } };
+
+  const ignite = () => {
+    const ta = wrapRef.current && wrapRef.current.querySelector('textarea');
+    const parts = text.split(/(\s+)/);
+    const n = parts.filter((p) => p.trim()).length;
+    let wi = 0;
+    // Fire starts at the bottom of the page and climbs: the last words catch first.
+    const words = parts.map((p) => {
+      if (!p.trim()) return { space: p };
+      const order = n - 1 - wi++;
+      const delay = Math.round((order / Math.max(1, n - 1)) * 1300 + Math.random() * 260);
+      return { w: p, delay, drift: Math.round((Math.random() - 0.5) * 50), spin: Math.round((Math.random() - 0.5) * 70) };
+    });
+    const embers = Array.from({ length: 16 }, (_, i) => ({ left: 6 + Math.random() * 88, delay: 300 + Math.random() * 1500, dur: 1300 + Math.random() * 900, size: 3 + Math.random() * 4, ash: i % 3 === 0 }));
+    setBurning({ words, embers, height: ta ? ta.offsetHeight : 180, scroll: ta ? ta.scrollTop : 0 });
+    try { if (navigator.vibrate) navigator.vibrate([20, 60, 30]); } catch (e) {}
+    setTimeout(() => { setBurning(null); onBurned(); }, reduced() ? 400 : 2900);
+  };
+
+  const start = (e) => {
+    if (!has || burning) return;
+    if (e && e.type === 'keydown') { if (e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return; e.preventDefault(); }
+    setHint(false); setHolding(true);
+    holdRef.current = setTimeout(() => { holdRef.current = null; setHolding(false); ignite(); }, BURN_HOLD_MS);
+  };
+  const stop = () => {
+    if (!holdRef.current) return;
+    clearTimeout(holdRef.current); holdRef.current = null; setHolding(false);
+    setHint(true); setTimeout(() => setHint(false), 2200);
+  };
+  useEffect(() => () => holdRef.current && clearTimeout(holdRef.current), []);
+
+  return (
+    <div ref={wrapRef} className={'burn-wrap' + (burning ? ' is-burning' : '')}>
+      {children}
+      {has && !burning && (
+        <button type="button" className={'burn-btn' + (holding ? ' is-holding' : '')} style={{ '--hold': BURN_HOLD_MS + 'ms' }}
+          aria-label="Burn this page. Press and hold." title="Hold to burn this page"
+          onPointerDown={start} onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
+          onKeyDown={start} onKeyUp={stop} onContextMenu={(e) => e.preventDefault()}>
+          <span className="burn-ring" /><Icon name="flame" size={17} />
+          {(holding || hint) && <span className="burn-tip">{holding ? 'Keep holding…' : 'Hold to burn this page'}</span>}
+        </button>
+      )}
+      {burning && (
+        <div className="burn-overlay" style={{ height: burning.height }} aria-hidden="true">
+          <div className="burn-page" style={{ transform: `translateY(${-burning.scroll}px)` }}>
+            {burning.words.map((t, i) => t.space !== undefined ? <span key={i}>{t.space}</span>
+              : <span key={i} className="burn-word" style={{ animationDelay: t.delay + 'ms', '--drift': t.drift + 'px', '--spin': t.spin + 'deg' }}>{t.w}</span>)}
+          </div>
+          <div className="burn-glow" />
+          {burning.embers.map((m, i) => <span key={i} className={m.ash ? 'burn-ash' : 'burn-ember'} style={{ left: m.left + '%', width: m.size, height: m.size, animationDelay: m.delay + 'ms', animationDuration: m.dur + 'ms' }} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function WeekStrip({ journal, selected, onSelect }) {
   const t = today();
   const days = Array.from({ length: 7 }).map((_, i) => addDays(t, i - 6));
@@ -2817,7 +2889,7 @@ function WeekStrip({ journal, selected, onSelect }) {
   );
 }
 function Journal() {
-  const { account, saveEntry } = useStore();
+  const { account, saveEntry, deleteEntry } = useStore();
   const { journal } = account;
   const [selected, setSelected] = useState(todayISO());
   const existing = journal[selected];
@@ -2858,6 +2930,18 @@ function Journal() {
     setTimeout(() => setToast(null), 2600);
   };
 
+  // Burned words are gone for good: clear them here and from any saved copy of this day.
+  const burn = () => {
+    setText('');
+    if (existing && existing.text) {
+      const { updatedAt, ...rest } = existing;
+      const left = rest.mood || rest.pain || (rest.win || '').trim() || rest.photo;
+      if (left) saveEntry(selected, { ...rest, text: '' }); else deleteEntry(selected);
+    }
+    setToast(BURN_LINES[Math.floor(Math.random() * BURN_LINES.length)]);
+    setTimeout(() => setToast(null), 2800);
+  };
+
   return (
     <AppShell active="journal">
       <div className="shell shell-narrow">
@@ -2894,7 +2978,9 @@ function Journal() {
               </div>
 
               {showPrompt && <div className="prompt"><Icon name="feather" size={16}/><span>{PROMPTS[promptIdx % PROMPTS.length]}</span><button onClick={() => setPromptIdx((i)=>i+1)} aria-label="Another prompt"><Icon name="shuffle" size={14}/></button></div>}
-              <Textarea value={text} onChange={(e)=>setText(e.target.value)} placeholder={isToday ? 'Today felt like…' : 'What happened on this day…'} rows={7} maxLength={2000} />
+              <BurnablePage text={text} onBurned={burn}>
+                <Textarea value={text} onChange={(e)=>setText(e.target.value)} placeholder={isToday ? 'Today felt like…' : 'What happened on this day…'} rows={7} maxLength={2000} />
+              </BurnablePage>
 
               <div style={{ marginTop:18 }}>
                 <span className="field-label" style={{ display:'inline-flex', alignItems:'center', gap:8, fontSize:'var(--text-sm)' }}>A picture of today <span className="r-soon" style={{ background:'var(--surface-sunken)', color:'var(--text-subtle)' }}>optional</span></span>
